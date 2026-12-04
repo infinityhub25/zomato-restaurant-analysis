@@ -67,24 +67,51 @@ def clean_review_list(value):
     return texts if texts else None
 
 
+def read_csv_with_fallback(csv_bytes):
+    """Read CSV bytes while handling common UTF-8 and Windows encodings."""
+    from io import BytesIO
+
+    last_error = None
+    for encoding in ("utf-8-sig", "cp1252", "latin1"):
+        try:
+            return pd.read_csv(BytesIO(csv_bytes), encoding=encoding)
+        except UnicodeDecodeError as exc:
+            last_error = exc
+
+    # latin1 maps every byte, so this is only a defensive fallback.
+    raise ValueError(f"Could not decode the CSV file: {last_error}")
+
+
 @st.cache_data(show_spinner="Cleaning and preparing restaurant data...")
 def prepare_data(file_bytes):
     from io import BytesIO
+    import zipfile
 
-    # Accept either a CSV file or a ZIP containing one CSV file.
-    if file_bytes[:4] == b"PK\\x03\\x04":
-        import zipfile
-        with zipfile.ZipFile(BytesIO(file_bytes)) as archive:
-            csv_files = [name for name in archive.namelist()
-                         if name.lower().endswith(".csv") and not name.startswith("__MACOSX/")]
-            if not csv_files:
-                raise ValueError("No CSV file was found inside the uploaded ZIP.")
-            # Prefer the largest CSV if the ZIP contains multiple CSV files.
-            selected_csv = max(csv_files, key=lambda name: archive.getinfo(name).file_size)
-            with archive.open(selected_csv) as csv_file:
-                raw = pd.read_csv(csv_file)
+    # ZIP files start with the four-byte signature PK\x03\x04.
+    if file_bytes[:4] == b"PK\x03\x04":
+        try:
+            with zipfile.ZipFile(BytesIO(file_bytes)) as archive:
+                csv_files = [
+                    name for name in archive.namelist()
+                    if name.lower().endswith(".csv")
+                    and not name.startswith("__MACOSX/")
+                ]
+                if not csv_files:
+                    raise ValueError("No CSV file was found inside the uploaded ZIP.")
+
+                # Prefer the largest CSV if the ZIP contains multiple CSV files.
+                selected_csv = max(
+                    csv_files,
+                    key=lambda name: archive.getinfo(name).file_size,
+                )
+                with archive.open(selected_csv) as csv_file:
+                    csv_bytes = csv_file.read()
+        except zipfile.BadZipFile as exc:
+            raise ValueError("The uploaded ZIP file is invalid or corrupted.") from exc
+
+        raw = read_csv_with_fallback(csv_bytes)
     else:
-        raw = pd.read_csv(BytesIO(file_bytes))
+        raw = read_csv_with_fallback(file_bytes)
     raw.columns = raw.columns.str.strip()
     original_rows = len(raw)
 
